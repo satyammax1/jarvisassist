@@ -605,6 +605,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 stopLiveMode("बोलना और ऑडियोबुक बंद कर दिया गया है, सर।")
             }
 
+            // Self-Diagnostic & Auto-Troubleshooter
+            cmd.contains("system check") || cmd.contains("diagnose") || cmd.contains("problem") ||
+            cmd.contains("dikkat") || cmd.contains("दिक्कत") || cmd.contains("प्रॉब्लम") -> {
+                runSelfDiagnostic()
+            }
+
             cmd.contains("continue audiobook") || cmd.contains("audiobook continue") || cmd.contains("आगे पढ़ो") -> {
                 resumeSavedAudiobook()
             }
@@ -777,6 +783,57 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    // --- Self-Diagnostic & Auto-Fix ---
+    private fun runSelfDiagnostic() {
+        val issues = mutableListOf<String>()
+
+        val missingPerms = requiredPermissions.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missingPerms.isNotEmpty()) {
+            issues.add("माइक, कॉल या कॉन्टैक्ट्स की ${missingPerms.size} परमिशन बंद हैं।")
+            requestNeededPermissions()
+        }
+
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            issues.add("Google Voice Service उपलब्ध नहीं है, इसके लिए Google App अपडेट करें।")
+        }
+
+        if (JarvisAccessibilityService.instance == null) {
+            issues.add("सिस्टम कंट्रोल (Accessibility) बंद है, इसे नीचे वाले बटन से चालू करें।")
+        }
+
+        val pdfs = getPdfFilesFromLinkedFolder()
+        if (pdfs == null) {
+            issues.add("PDF फोल्डर लिंक नहीं है, Select PDF Folder दबाकर डाउनलोड फोल्डर चुनें।")
+        } else if (pdfs.isEmpty()) {
+            issues.add("लिंक किए गए फोल्डर में कोई PDF फाइल नहीं मिली।")
+        }
+
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!nm.isNotificationPolicyAccessGranted) {
+            issues.add("Focus Mode (Do Not Disturb) की परमिशन नहीं दी गई है।")
+        }
+
+        if (!Settings.canDrawOverlays(this)) {
+            issues.add("Floating Bubble के लिए स्क्रीन के ऊपर दिखने की परमिशन बंद है।")
+        }
+
+        val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val bat = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        if (bat in 1..19) {
+            issues.add("बैटरी सिर्फ $bat प्रतिशत बची है, चार्जर लगा लें।")
+        }
+
+        if (issues.isEmpty()) {
+            speak("सिस्टम चेक पूरा हुआ, सर! जार्विस के सभी फीचर्स और परमिशन्स 100 प्रतिशत ठीक काम कर रहे हैं।")
+        } else {
+            val summary = "सिस्टम चेक में ${issues.size} कमियां मिली हैं: " + issues.joinToString(" ")
+            speak(summary)
+        }
+    }
+
+    // --- PDF Audiobook Mode ---
     private fun startAudiobook(cmd: String) {
         val pdfs = getPdfFilesFromLinkedFolder()
         if (pdfs == null || pdfs.isEmpty()) {
@@ -788,7 +845,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             ?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.toIntOrNull() ?: 1
 
         val cleaned = extractBookQuery(cmd.replace("audiobook", "").replace("ऑडियोबुक", "").replace("shuru", "").replace("लगातार", ""))
-        val matched = findBestMatchingPdf(pdfs, cleaned) ?: pdfs.first()
+        val matched = if (cleaned.isEmpty()) pdfs.first() else findBestMatchingPdf(pdfs, cleaned)
+        if (matched == null) {
+            val available = pdfs.take(4).joinToString(", ") { it.first.removeSuffix(".pdf") }
+            speak("माफ कीजिए सर, '$cleaned' नाम की किताब नहीं मिली। आपके फोल्डर में ये किताबें हैं: $available")
+            return
+        }
 
         audiobookTitle = matched.first
         audiobookUri = matched.second
@@ -1119,7 +1181,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         val cleanQuery = extractBookQuery(cmd.replace("quiz", "").replace("test", "").replace("सवाल", ""))
-        val matchedBook = findBestMatchingPdf(pdfs, cleanQuery) ?: pdfs.first()
+        val matchedBook = if (cleanQuery.isEmpty()) pdfs.first() else (findBestMatchingPdf(pdfs, cleanQuery) ?: pdfs.first())
         speak("${matchedBook.first} से आपके लिए सवाल तैयार कर रहा हूँ, सर।")
 
         Thread {
@@ -1163,7 +1225,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun extractBookQuery(cmd: String): String {
         val junk = setOf(
             "open", "pdf", "book", "ki", "ka", "ke", "ko", "karo", "kholo", "wala", "wali",
-            "पीडीएफ", "बुक", "किताब", "की", "का", "के", "को", "खोलो", "करो"
+            "read", "ask", "search", "about", "in", "from", "padho", "sunao", "batao",
+            "पीडीएफ", "बुक", "किताब", "की", "का", "के", "को", "खोलो", "करो", "पढ़ो", "सुनाओ"
         )
         return cmd.replace(Regex("[^a-z0-9\\u0900-\\u097F\\s]"), " ")
             .split("\\s+".toRegex())
@@ -1208,29 +1271,41 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         return result
     }
 
+    // Smart Book Matching: handles CamelCase, underscores, hyphens, and partial/acronym matches
     private fun findBestMatchingPdf(pdfs: List<Pair<String, Uri>>, query: String): Pair<String, Uri>? {
         val cleanQuery = query.lowercase(Locale.getDefault()).trim()
         if (cleanQuery.isEmpty()) return null
         val queryWords = cleanQuery.split("\\s+".toRegex()).filter { it.length >= 2 }
+        if (queryWords.isEmpty()) return null
 
         var bestMatch: Pair<String, Uri>? = null
         var bestScore = 0
 
         for (item in pdfs) {
-            val normalizedName = item.first.lowercase(Locale.getDefault())
-                .replace("_", " ").replace("-", " ").replace(".pdf", "")
-            if (normalizedName.contains(cleanQuery)) return item
+            // Split CamelCase like TheoryOfMachines -> Theory Of Machines
+            val splitCamel = item.first.replace(Regex("([a-z])([A-Z])"), "$1 $2")
+            val normalized = splitCamel.lowercase(Locale.getDefault())
+                .replace("_", " ").replace("-", " ").replace(".pdf", " ")
+                .replace(Regex("\\s+"), " ").trim()
+
+            if (normalized.contains(cleanQuery)) return item
+
+            val fileWords = normalized.split(" ").filter { it.isNotBlank() }
+            val acronym = fileWords.map { it.first() }.joinToString("")
+            if (cleanQuery.length >= 2 && acronym == cleanQuery.replace(" ", "")) return item
 
             var score = 0
-            for (w in queryWords) {
-                if (normalizedName.contains(w)) score++
+            for (qw in queryWords) {
+                if (fileWords.any { fw -> fw == qw }) score += 5
+                else if (fileWords.any { fw -> fw.contains(qw) || (fw.length >= 3 && qw.contains(fw)) }) score += 2
             }
+
             if (score > bestScore) {
                 bestScore = score
                 bestMatch = item
             }
         }
-        return if (bestScore > 0) bestMatch else null
+        return if (bestScore >= 2) bestMatch else null
     }
 
     private fun listSavedPdfs() {
@@ -1243,7 +1318,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             speak("सर, इस फोल्डर में कोई पीडीएफ फाइल नहीं मिली।")
             return
         }
-        val names = pdfs.take(5).joinToString(", ") { it.first.removeSuffix(".pdf") }
+        val names = pdfs.take(6).joinToString(", ") { it.first.removeSuffix(".pdf") }
         speak("सर, इस फोल्डर में ${pdfs.size} पीडीएफ फाइलें हैं, जैसे: $names")
     }
 
@@ -1270,7 +1345,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 speak("सर, टैबलेट में पीडीएफ खोलने वाला कोई ऐप नहीं मिला।")
             }
         } else {
-            speak("माफ कीजिए सर, फोल्डर में $query नाम की कोई पीडीएफ नहीं मिली।")
+            val available = pdfs.take(4).joinToString(", ") { it.first.removeSuffix(".pdf") }
+            speak("सर, '$query' नाम की किताब नहीं मिली। आपके फोल्डर में ये किताबें हैं: $available")
         }
     }
 
@@ -1284,7 +1360,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val pageNum = Regex("page\\s*(\\d+)|पेज\\s*(\\d+)").find(cmd)
             ?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.toIntOrNull() ?: 1
 
-        val matchedBook = findBestMatchingPdf(pdfs, extractBookQuery(cmd)) ?: pdfs.first()
+        val bookQuery = extractBookQuery(cmd.replace(Regex("page\\s*\\d+|पेज\\s*\\d+"), ""))
+        val matchedBook = if (bookQuery.isEmpty()) pdfs.first() else findBestMatchingPdf(pdfs, bookQuery)
+        if (matchedBook == null) {
+            val available = pdfs.take(4).joinToString(", ") { it.first.removeSuffix(".pdf") }
+            speak("सर, '$bookQuery' नाम की किताब नहीं मिली। फोल्डर में ये किताबें हैं: $available")
+            return
+        }
+
         speak("${matchedBook.first} का पेज $pageNum पढ़ रहा हूँ, सर।")
 
         Thread {
