@@ -605,7 +605,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 stopLiveMode("बोलना और ऑडियोबुक बंद कर दिया गया है, सर।")
             }
 
-            // PDF Audiobook Mode (Continuous Auto-Next-Page Reading)
             cmd.contains("continue audiobook") || cmd.contains("audiobook continue") || cmd.contains("आगे पढ़ो") -> {
                 resumeSavedAudiobook()
             }
@@ -778,7 +777,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    // --- PDF Audiobook Mode ---
     private fun startAudiobook(cmd: String) {
         val pdfs = getPdfFilesFromLinkedFolder()
         if (pdfs == null || pdfs.isEmpty()) {
@@ -1337,3 +1335,188 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         Thread {
             try {
                 contentResolver.openInputStream(matchedBook.second)?.use { stream ->
+                    PDDocument.load(stream).use { doc ->
+                        var bestPage = -1
+                        var bestSnippet = ""
+                        var bestScore = 0
+                        val stripper = PDFTextStripper()
+
+                        for (p in 1..doc.numberOfPages) {
+                            stripper.startPage = p
+                            stripper.endPage = p
+                            val pageText = stripper.getText(doc)
+                            val lower = pageText.lowercase(Locale.getDefault())
+                            var score = 0
+                            keywords.forEach { kw -> if (lower.contains(kw)) score += 1 }
+                            if (score > bestScore) {
+                                bestScore = score
+                                bestPage = p
+                                val firstIdx = keywords.mapNotNull { kw ->
+                                    val idx = lower.indexOf(kw)
+                                    if (idx >= 0) idx else null
+                                }.minOrNull() ?: 0
+                                val start = (firstIdx - 60).coerceAtLeast(0)
+                                val end = (start + 450).coerceAtMost(pageText.length)
+                                bestSnippet = pageText.substring(start, end).replace("\\s+".toRegex(), " ").trim()
+                            }
+                        }
+
+                        runOnUiThread {
+                            if (bestPage != -1) {
+                                speak("सर, ${matchedBook.first} के पेज $bestPage पर मिला: $bestSnippet")
+                            } else {
+                                speak("सर, ${matchedBook.first} में यह टॉपिक नहीं मिला।")
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { speak("पीडीएफ स्कैन करने में समस्या आई, सर।") }
+            }
+        }.start()
+    }
+
+    private fun setStudyTimer(minutes: Int) {
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, minutes * 60)
+            putExtra(AlarmClock.EXTRA_MESSAGE, "J.A.R.V.I.S. Study Timer")
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        }
+        try {
+            startActivity(intent)
+            speak("सर, $minutes मिनट का स्टडी टाइमर लगा दिया है।")
+        } catch (e: Exception) {
+            speak("सर, क्लॉक ऐप में टाइमर सेट नहीं हो पाया।")
+        }
+    }
+
+    private fun setQuickAlarm(hour: Int) {
+        val safeHour = hour.coerceIn(0, 23)
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, safeHour)
+            putExtra(AlarmClock.EXTRA_MINUTES, 0)
+            putExtra(AlarmClock.EXTRA_MESSAGE, "J.A.R.V.I.S. Alarm")
+        }
+        try {
+            startActivity(intent)
+            speak("सर, $safeHour बजे का अलार्म सेट कर रहा हूँ।")
+        } catch (e: Exception) {
+            speak("सर, अलार्म सेट नहीं हो पाया।")
+        }
+    }
+
+    private fun toggleTorch(turnOn: Boolean) {
+        try {
+            val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+            if (cameraId != null) {
+                cm.setTorchMode(cameraId, turnOn)
+                speak(if (turnOn) "टॉर्च चालू कर दी है, सर।" else "टॉर्च बंद कर दी है, सर।")
+            } else {
+                speak("सर, इस टैबलेट में फ्लैशलाइट उपलब्ध नहीं है।")
+            }
+        } catch (e: Exception) {
+            speak("टॉर्च कंट्रोल करने में दिक्कत आई, सर।")
+        }
+    }
+
+    private fun adjustVolume(direction: Int) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+        speak("वॉल्यूम एडजस्ट कर दिया है, सर।")
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun answerIncomingCall() {
+        val tm = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
+            tm.acceptRingingCall()
+            speak("कॉल रिसीव कर रहा हूँ, सर।")
+        } else {
+            speak("कृपया कॉल उठाने की परमिशन दें, सर।")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun endActiveCall() {
+        val tm = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
+            tm.endCall()
+            speak("कॉल काट दी गई है, सर।")
+        }
+    }
+
+    private fun callContactByName(targetName: String) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            speak("कृपया पहले कॉन्टैक्ट्स और फोन की परमिशन दें।")
+            requestNeededPermissions()
+            return
+        }
+
+        val cursor = contentResolver.query(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            ),
+            "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+            arrayOf("%$targetName%"),
+            null
+        )
+
+        var phoneNumber: String? = null
+        var matchedName: String? = null
+        cursor?.use {
+            if (it.moveToFirst()) {
+                matchedName = it.getString(0)
+                phoneNumber = it.getString(1)
+            }
+        }
+
+        if (phoneNumber != null) {
+            speak("$matchedName को कॉल कर रहा हूँ, सर।")
+            val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$phoneNumber"))
+            startActivity(callIntent)
+        } else {
+            speak("माफ कीजिए सर, कॉन्टैक्ट्स में $targetName नाम नहीं मिला।")
+        }
+    }
+
+    private fun openAppOrPdfFallback(targetName: String) {
+        val pm = packageManager
+        val packages = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        for (pkg in packages) {
+            val label = pm.getApplicationLabel(pkg).toString().lowercase(Locale.getDefault())
+            if (label.contains(targetName)) {
+                val launchIntent = pm.getLaunchIntentForPackage(pkg.packageName)
+                if (launchIntent != null) {
+                    speak("$label खोल रहा हूँ, सर।")
+                    startActivity(launchIntent)
+                    return
+                }
+            }
+        }
+        val pdfs = getPdfFilesFromLinkedFolder()
+        if (pdfs != null) {
+            val pdfMatch = findBestMatchingPdf(pdfs, extractBookQuery(targetName))
+            if (pdfMatch != null) {
+                openPdfByName(extractBookQuery(targetName))
+                return
+            }
+        }
+        speak("सर, टैबलेट में $targetName नाम का ऐप या किताब नहीं मिली।")
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        isAudiobookPlaying = false
+        focusTimer?.cancel()
+        mainHandler.removeCallbacksAndMessages(null)
+        speechRecognizer?.destroy()
+        tts.shutdown()
+    }
+}
