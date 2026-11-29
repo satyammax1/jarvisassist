@@ -165,7 +165,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 isLiveMode = true
                 updateMicButtonUI()
                 updateWakeWordButtonState()
-                speak("लाइव मोड चालू है सर, बोलिए।")
+                speak("जी सर, मैं सुन रहा हूँ। बोलिए।")
             }
         }
 
@@ -195,7 +195,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             isAudiobookPlaying = false
             isWakeWordMode = false
             updateWakeWordButtonState()
-            stopLiveMode("बोलना और ऑडियोबुक बंद कर दिया गया है, सर।")
+            stopLiveMode("ठीक है सर, रुक गया हूँ।")
         }
 
         sendCmdBtn.setOnClickListener {
@@ -206,7 +206,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     val key = rawTyped.substringAfter("set api key ").replace("\\s+".toRegex(), "").trim()
                     getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE)
                         .edit().putString("gemini_api_key", key).apply()
-                    speak("सर, एडवांस एआई की सेव हो गई है। अब आप कोई भी कठिन सवाल पूछ सकते हैं।")
+                    speak("सर, एडवांस एआई की सेव हो गई है।")
                 } else {
                     processCommand(rawTyped.lowercase(Locale.getDefault()))
                 }
@@ -572,14 +572,49 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    // Auto-select Hindi or English(India) voice so pronunciation is always clear
     private fun speak(message: String, utteranceId: String = "JARVIS_ID") {
         isListeningNow = false
         try {
             speechRecognizer?.cancel()
         } catch (_: Exception) {}
         updateMicButtonUI()
+
+        val hasHindiChars = message.any { it in '\u0900'..'\u097F' }
+        val englishLetters = message.count { it in 'a'..'z' || it in 'A'..'Z' }
+        if (!hasHindiChars && englishLetters > 10) {
+            tts.setLanguage(Locale("en", "IN"))
+        } else {
+            val res = tts.setLanguage(Locale("hi", "IN"))
+            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts.setLanguage(Locale("en", "IN"))
+            }
+        }
+
         statusText.text = message
         tts.speak(message, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+    }
+
+    private fun cleanPdfTextForSpeech(raw: String): String {
+        return raw
+            .replace(Regex("-\\s+"), "")
+            .replace(Regex("[^a-zA-Z0-9\\u0900-\\u097F.,?!:;()'\"\\s-]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    // Strip casual conversational filler words to extract the real app/book/contact name
+    private fun stripConversationalFiller(raw: String): String {
+        val filler = setOf(
+            "jarvis", "hey", "sir", "bhai", "yaar", "please", "zara", "ek", "kaam", "karo", "kar",
+            "do", "de", "dena", "kholo", "khol", "chala", "chalao", "open", "launch", "start",
+            "dikhao", "batao", "ko", "ki", "ka", "ke", "me", "mein", "se",
+            "जार्विस", "प्लीज", "जरा", "भाई", "खोलो", "खोल", "चलाओ", "करो", "दो", "दिखाओ", "को", "की", "का"
+        )
+        return raw.replace(Regex("[^a-z0-9\\u0900-\\u097F\\s]"), " ")
+            .split("\\s+".toRegex())
+            .filter { it.isNotBlank() && it !in filler }
+            .joinToString(" ")
     }
 
     private fun processCommand(cmd: String) {
@@ -603,21 +638,66 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 isAudiobookPlaying = false
                 isWakeWordMode = false
                 updateWakeWordButtonState()
-                stopLiveMode("बोलना और ऑडियोबुक बंद कर दिया गया है, सर।")
+                stopLiveMode("ठीक है सर, बोलना बंद कर दिया है।")
             }
 
+            // Offline Conversational Assistant Replies
             cmd.contains("good morning") || cmd.contains("सुप्रभात") || cmd.contains("गुड मॉर्निंग") -> {
                 val now = SimpleDateFormat("hh:mm a", Locale("en", "IN")).format(Date())
                 val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
                 val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-                speak("गुड मॉर्निंग सर! अभी $now बजे हैं और आपके टैबलेट की बैटरी $level प्रतिशत है। बताइए आज क्या पढ़ना है?")
+                speak("गुड मॉर्निंग सर! अभी $now बजे हैं और बैटरी $level प्रतिशत है। बताइए आज क्या पढ़ना है?")
+            }
+            cmd.contains("good afternoon") || cmd.contains("good evening") || cmd.contains("good night") -> {
+                speak("जी सर, मैं आपकी मदद के लिए तैयार हूँ। बताइए क्या करना है?")
+            }
+            cmd.contains("hello") || cmd.contains("hi jarvis") || cmd == "hi" || cmd.contains("namaste") ||
+            cmd.contains("नमस्ते") || cmd.contains("हेलो") -> {
+                speak("नमस्ते सर! बताइए आज मैं आपकी पढ़ाई या टैबलेट में क्या मदद करूँ?")
+            }
+            cmd.contains("kaise ho") || cmd.contains("kya haal") || cmd.contains("how are you") ||
+            cmd.contains("कैसे हो") || cmd.contains("क्या हाल") -> {
+                speak("मैं बिल्कुल बढ़िया हूँ सर! सारे सिस्टम ठीक चल रहे हैं। आप कैसे हैं?")
+            }
+            cmd.contains("who are you") || cmd.contains("tum kaun ho") || cmd.contains("tumhara naam") ||
+            cmd.contains("तुम कौन हो") || cmd.contains("तुम्हारा नाम") -> {
+                speak("मैं जार्विस हूँ सर, आपका पर्सनल ऑफलाइन स्टडी और टैबलेट असिस्टेंट।")
+            }
+            cmd.contains("kya kar sakte") || cmd.contains("what can you do") || cmd.contains("help") ||
+            cmd.contains("क्या कर सकते") -> {
+                speak("सर, मैं आपकी किताबें खोल और पढ़कर सुना सकता हूँ, टॉपिक ढूंढ सकता हूँ, क्विज ले सकता हूँ, कॉल कर और उठा सकता हूँ, और कोई भी ऐप खोल सकता हूँ।")
+            }
+            cmd.contains("thank") || cmd.contains("shukriya") || cmd.contains("dhanyawad") ||
+            cmd.contains("शुक्रिया") || cmd.contains("धन्यवाद") -> {
+                speak("आपका स्वागत है सर! हमेशा आपकी सेवा में हाजिर हूँ।")
+            }
+            cmd.contains("bye") || cmd.contains("tata") || cmd.contains("अलविदा") -> {
+                stopLiveMode("ठीक है सर, फिर मिलेंगे। मन लगाकर पढ़िए!")
+            }
+            cmd.contains("motivate") || cmd.contains("man nahi") || cmd.contains("मन नहीं") ||
+            cmd.contains("thak gaya") || cmd.contains("थक गया") -> {
+                val quotes = listOf(
+                    "सर, हर रोज थोड़ी मेहनत आपको बाकी सबसे आगे ले जाती है। बस 15 मिनट का टाइमर लगाइए और एक पेज शुरू कीजिए!",
+                    "सर, मुश्किल विषय तब तक ही कठिन लगते हैं जब तक आप उन्हें पढ़ना शुरू नहीं करते। चलिए, मैं आपकी किताब पढ़कर सुनाता हूँ!",
+                    "सर, थोड़ा पानी पी लीजिए और 25 मिनट का फोकस मोड चालू कर दीजिए—आप आराम से कर लेंगे!"
+                )
+                speak(quotes.random())
+            }
+            cmd.contains("joke") || cmd.contains("bore") || cmd.contains("चुटकुला") || cmd.contains("बोर") -> {
+                val jokes = listOf(
+                    "टीचर ने छात्र से पूछा: सबसे तेज़ क्या है? छात्र बोला: परीक्षा से एक रात पहले का सिलेबस, पूरा साल खत्म नहीं होता पर एक रात में उड़ जाता है!",
+                    "एक इंजीनियर ने टैबलेट से कहा: जार्विस पढ़ाई कराओ। जार्विस बोला: सर, पहले यूट्यूब बंद कीजिए तभी पढ़ाई होगी!"
+                )
+                speak(jokes.random())
             }
 
+            // Self-Diagnostic
             cmd.contains("system check") || cmd.contains("diagnose") || cmd.contains("problem") ||
             cmd.contains("dikkat") || cmd.contains("दिक्कत") || cmd.contains("प्रॉब्लम") -> {
                 runSelfDiagnostic()
             }
 
+            // Audiobook Mode
             cmd.contains("continue audiobook") || cmd.contains("audiobook continue") || cmd.contains("आगे पढ़ो") -> {
                 resumeSavedAudiobook()
             }
@@ -625,6 +705,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 startAudiobook(cmd)
             }
 
+            // Media Controls
             cmd.contains("pause") || cmd.contains("play video") || cmd.contains("lecture roko") ||
             cmd.contains("lecture chalao") || cmd.contains("वीडियो रोको") || cmd.contains("वीडियो चलाओ") -> {
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
@@ -640,10 +721,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 speak("पिछला लेक्चर चला रहा हूँ, सर।")
             }
 
+            // Exam & Study Plan
             cmd.startsWith("set exam ") || cmd.contains("exam set") -> setExamCountdown(cmd)
             cmd.contains("exam countdown") || cmd.contains("kitne din") || cmd.contains("aaj ka plan") ||
             cmd.contains("study plan") || cmd.contains("आज का प्लान") || cmd.contains("परीक्षा") -> readStudyPlan()
 
+            // Wake Word
             cmd.contains("wake word") || cmd.contains("हे जार्विस चालू") -> {
                 isLiveMode = false
                 isWakeWordMode = true
@@ -652,17 +735,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 speak("हे जार्विस स्टैंडबाय मोड चालू है, सर।")
             }
 
+            // Screen Reader
             cmd.contains("read screen") || cmd.contains("screen padho") || cmd.contains("स्क्रीन पढ़ो") -> {
                 val svc = JarvisAccessibilityService.instance
                 if (svc == null) {
                     speak("स्क्रीन पढ़ने के लिए कृपया पहले एक्सेसिबिलिटी में जार्विस को चालू करें।")
                 } else {
-                    val screenText = svc.readCurrentScreenText()
+                    val screenText = cleanPdfTextForSpeech(svc.readCurrentScreenText())
                     if (screenText.isEmpty()) speak("सर, अभी स्क्रीन पर कोई पढ़ने लायक टेक्स्ट नहीं मिला।")
-                    else speak("स्क्रीन पर लिखा है: ${screenText.take(650)}")
+                    else speak(screenText.take(700))
                 }
             }
 
+            // Voice Notes
             cmd.startsWith("note save") || cmd.startsWith("save note") || cmd.startsWith("note likho") ||
             cmd.contains("नोट लिखो") || cmd.contains("नोट सेव") -> {
                 val noteContent = cmd
@@ -675,32 +760,47 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             cmd.contains("read notes") || cmd.contains("my notes") || cmd.contains("mere notes") ||
             cmd.contains("नोट्स सुनाओ") || cmd.contains("नोट्स पढ़ो") -> readSavedNotes()
 
+            // Focus Mode
             cmd.contains("focus mode off") || cmd.contains("फोकस मोड बंद") -> toggleFocusMode(false)
             cmd.contains("focus mode") || cmd.contains("study mode") || cmd.contains("फोकस मोड") -> toggleFocusMode(true)
 
+            // Calculator & Unit Converter
             tryCalculateOrConvert(cmd) != null -> speak(tryCalculateOrConvert(cmd)!!)
 
+            // Quiz Mode
             cmd.contains("quiz") || cmd.contains("test lo") || cmd.contains("सवाल पूछो") -> startPdfQuiz(cmd)
 
+            // Floating Bubble
             cmd.contains("floating") || cmd.contains("bubble") -> toggleFloatingBubble()
 
-            // Read / Search PDFs checked BEFORE Open PDF/App
-            cmd.startsWith("ask ") || cmd.startsWith("search ") || cmd.contains("ढूंढो") -> handlePdfTopicSearch(cmd)
-            cmd.contains("read ") || cmd.contains("पढ़ो") || cmd.contains("सुनाओ") -> handlePdfReadAloud(cmd)
+            // PDF Search / Read / List / Open
+            cmd.startsWith("ask ") || cmd.startsWith("search ") || cmd.contains("ढूंढो") || cmd.contains("dhundho") -> {
+                handlePdfTopicSearch(cmd)
+            }
+            cmd.contains("read") || cmd.contains("पढ़ो") || cmd.contains("सुनाओ") ||
+            cmd.contains("padh") || cmd.contains("sunao") -> {
+                handlePdfReadAloud(cmd)
+            }
             cmd.contains("list pdf") || cmd.contains("pdf list") || cmd.contains("book list") ||
-            cmd.contains("कौन सी किताब") -> listSavedPdfs()
+            cmd.contains("कौन सी किताब") || cmd.contains("kaun si kitab") -> {
+                listSavedPdfs()
+            }
             cmd.contains("pdf") || cmd.contains("book") || cmd.contains("बुक") ||
-            cmd.contains("पीडीएफ") || cmd.contains("किताब") -> openPdfByName(extractBookQuery(cmd))
+            cmd.contains("पीडीएफ") || cmd.contains("किताब") -> {
+                openPdfByName(extractBookQuery(cmd))
+            }
 
-            cmd.contains("time") || cmd.contains("समय") || cmd.contains("बजे") -> {
+            // Time & Date
+            cmd.contains("time") || cmd.contains("समय") || cmd.contains("बजे") || cmd.contains("baje") -> {
                 val now = SimpleDateFormat("hh:mm a", Locale("en", "IN")).format(Date())
                 speak("सर, अभी $now हुए हैं।")
             }
-            cmd.contains("date") || cmd.contains("तारीख") || cmd.contains("दिन") -> {
+            cmd.contains("date") || cmd.contains("तारीख") || cmd.contains("दिन") || cmd.contains("tarikh") -> {
                 val today = SimpleDateFormat("EEEE, dd MMMM yyyy", Locale("en", "IN")).format(Date())
                 speak("सर, आज $today है।")
             }
 
+            // Timer & Alarm
             cmd.contains("timer") || cmd.contains("टाइमर") -> {
                 val mins = Regex("\\d+").find(cmd)?.value?.toIntOrNull() ?: 10
                 setStudyTimer(mins)
@@ -710,12 +810,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 setQuickAlarm(hour)
             }
 
+            // Hardware Controls
             cmd.contains("torch on") || cmd.contains("flashlight on") || cmd.contains("टॉर्च चालू") -> toggleTorch(true)
             cmd.contains("torch off") || cmd.contains("flashlight off") || cmd.contains("टॉर्च बंद") -> toggleTorch(false)
-            cmd.contains("volume up") || cmd.contains("आवाज बढ़ाओ") -> adjustVolume(AudioManager.ADJUST_RAISE)
-            cmd.contains("volume down") || cmd.contains("आवाज कम") -> adjustVolume(AudioManager.ADJUST_LOWER)
+            cmd.contains("volume up") || cmd.contains("आवाज बढ़ाओ") || cmd.contains("awaz badhao") -> adjustVolume(AudioManager.ADJUST_RAISE)
+            cmd.contains("volume down") || cmd.contains("आवाज कम") || cmd.contains("awaz kam") -> adjustVolume(AudioManager.ADJUST_LOWER)
             cmd.contains("mute") || cmd.contains("साइलेंट") -> adjustVolume(AudioManager.ADJUST_MUTE)
-
             cmd.contains("wifi") || cmd.contains("wi-fi") || cmd.contains("वाईफाई") -> {
                 speak("वाई-फाई सेटिंग्स खोल रहा हूँ, सर।")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -729,6 +829,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             }
 
+            // Natural Call Commands ("papa ko call lagao", "call mom", "phone uthao")
             cmd.contains("receive call") || cmd.contains("answer call") || cmd.contains("pick up") ||
             cmd.contains("call uthao") || cmd.contains("कॉल उठाओ") || cmd.contains("फोन उठाओ") -> {
                 isLiveMode = false
@@ -737,31 +838,33 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
             cmd.contains("end call") || cmd.contains("cut call") || cmd.contains("call kato") ||
             cmd.contains("कॉल काटो") || cmd.contains("फोन काटो") -> endActiveCall()
-            cmd.startsWith("call ") -> {
+            cmd.contains("call") || cmd.contains("कॉल") || cmd.contains("फोन") -> {
                 isLiveMode = false
                 updateMicButtonUI()
-                callContactByName(cmd.removePrefix("call ").trim())
-            }
-            cmd.contains("कॉल करो") || cmd.contains("फोन करो") -> {
-                isLiveMode = false
-                updateMicButtonUI()
-                val name = cmd.replace("को कॉल करो", "").replace("कॉल करो", "")
-                    .replace("को फोन करो", "").replace("फोन करो", "").trim()
-                callContactByName(name)
+                val contactName = stripConversationalFiller(
+                    cmd.replace("call", "").replace("कॉल", "").replace("फोन", "")
+                        .replace("laga", "").replace("lagao", "").replace("mila", "").replace("milao", "")
+                )
+                if (contactName.isNotEmpty()) callContactByName(contactName)
+                else speak("सर, किसको कॉल करना है उनका नाम बोलिए।")
             }
 
-            cmd.startsWith("open ") -> openAppOrPdfFallback(cmd.removePrefix("open ").trim())
-            cmd.contains("खोलो") || cmd.contains("kholo") -> {
-                val target = cmd.replace("खोलो", "").replace("kholo", "").replace("karo", "").trim()
-                openAppOrPdfFallback(target)
+            // Natural App/Book Open Commands ("youtube chala do", "open whatsapp", "chrome khol")
+            cmd.contains("open") || cmd.contains("chala") || cmd.contains("khol") ||
+            cmd.contains("खोल") || cmd.contains("चला") -> {
+                val target = stripConversationalFiller(cmd)
+                if (target.isNotEmpty()) openAppOrPdfFallback(target)
+                else speak("सर, कौन सा ऐप या किताब खोलनी है नाम बोलिए।")
             }
 
+            // Battery
             cmd.contains("battery") || cmd.contains("बैटरी") -> {
                 val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
                 val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
                 speak("सर, आपके टैबलेट की बैटरी $level प्रतिशत है।")
             }
 
+            // Navigation
             cmd.contains("go home") || cmd.contains("home screen") || cmd.contains("होम") -> {
                 if (JarvisAccessibilityService.instance != null) {
                     JarvisAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
@@ -787,6 +890,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 }
             }
 
+            // General Question -> Hybrid AI Brain (with helpful offline fallback)
             else -> askAdvancedAiBrain(cmd)
         }
     }
@@ -922,13 +1026,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             startPage = audiobookCurrentPage
                             endPage = audiobookCurrentPage
                         }
-                        val text = stripper.getText(doc).replace("\\s+".toRegex(), " ").trim().take(2800)
+                        val text = cleanPdfTextForSpeech(stripper.getText(doc)).take(2800)
                         runOnUiThread {
                             if (!isAudiobookPlaying) return@runOnUiThread
                             if (text.isEmpty()) {
-                                speak("पेज $audiobookCurrentPage खाली है, अगले पेज पर जा रहा हूँ।", "AUDIOBOOK_PAGE")
+                                speak("Page $audiobookCurrentPage is blank, moving to next page.", "AUDIOBOOK_PAGE")
                             } else {
-                                speak("पेज $audiobookCurrentPage: $text", "AUDIOBOOK_PAGE")
+                                speak("Page $audiobookCurrentPage. $text", "AUDIOBOOK_PAGE")
                             }
                         }
                     }
@@ -946,7 +1050,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val prefs = getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE)
         val geminiKey = prefs.getString("gemini_api_key", "")?.trim() ?: ""
 
-        statusText.text = "एडवांस एआई सोच रहा है..."
+        statusText.text = "सोच रहा हूँ, सर..."
         Thread {
             var lastApiError = ""
 
@@ -965,7 +1069,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         val body = JSONObject().apply {
                             put("contents", JSONArray().put(JSONObject().apply {
                                 put("parts", JSONArray().put(JSONObject().apply {
-                                    put("text", "You are J.A.R.V.I.S., a smart study assistant. Answer concisely in 2 to 4 sentences in simple Hindi/Hinglish: $question")
+                                    put("text", "You are J.A.R.V.I.S., a friendly Indian study assistant. Reply naturally in 2 to 3 sentences in simple Hindi/Hinglish: $question")
                                 }))
                             }))
                         }
@@ -988,7 +1092,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             lastApiError = "API Error $code"
                         }
                     } catch (e: Exception) {
-                        lastApiError = "इंटरनेट कनेक्शन नहीं है"
+                        lastApiError = "इंटरनेट बंद है"
                     }
                 }
             }
@@ -1025,9 +1129,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
             runOnUiThread {
                 if (geminiKey.isEmpty()) {
-                    speak("सर, एडवांस एआई जवाब के लिए नीचे बॉक्स में 'set api key आपकी_की' लिखकर सेव करें।")
+                    speak("सर, अभी इंटरनेट ऑफ है। ऑफलाइन में आप मुझसे किताबें खुलवा और पढ़वा सकते हैं, नोट्स सेव कर सकते हैं, हिसाब पूछ सकते हैं, या कॉल करवा सकते हैं।")
                 } else {
-                    speak("सर, आपकी API की सेव है, लेकिन अभी $lastApiError की वजह से जवाब नहीं मिल सका। कृपया Wi-Fi या API की चेक करें।")
+                    speak("सर, अभी $lastApiError की वजह से ऑनलाइन जवाब नहीं मिल पाया। ऑफलाइन में आप 'ask किताब टॉपिक' बोलकर अपनी किताब से पूछ सकते हैं।")
                 }
             }
         }.start()
@@ -1201,7 +1305,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         val cleanQuery = extractBookQuery(cmd.replace("quiz", "").replace("test", "").replace("सवाल", ""))
-        val matchedBook = if (cleanQuery.isEmpty()) pdfs.first() else (findBestMatchingPdf(pdfs, cleanQuery) ?: pdfs.first())
+        val matchedBook = if (cleanQuery.isEmpty()) pdfs.first() else findBestMatchingPdf(pdfs, cleanQuery)
+        if (matchedBook == null) {
+            val available = pdfs.take(4).joinToString(", ") { it.first.removeSuffix(".pdf") }
+            speak("सर, '$cleanQuery' नाम की किताब नहीं मिली। आपके फोल्डर में ये किताबें हैं: $available")
+            return
+        }
+
         speak("${matchedBook.first} से आपके लिए सवाल तैयार कर रहा हूँ, सर।")
 
         Thread {
@@ -1213,7 +1323,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             startPage = randomPage
                             endPage = randomPage
                         }
-                        val raw = stripper.getText(doc).replace("\\s+".toRegex(), " ").trim()
+                        val raw = cleanPdfTextForSpeech(stripper.getText(doc))
                         val sentences = raw.split(Regex("(?<=[.?!])\\s+"))
                             .filter { it.length in 45..180 }
 
@@ -1227,10 +1337,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                                     .maxByOrNull { it.length }
                                 if (targetWord != null) {
                                     activeQuizAnswer = targetWord
-                                    val blanked = chosen.replaceFirst(targetWord, "खाली स्थान")
-                                    speak("सवाल पेज $randomPage से: $blanked — बताइए खाली स्थान में क्या आएगा?")
+                                    val blanked = chosen.replaceFirst(targetWord, "blank")
+                                    speak("Question from page $randomPage. $blanked")
                                 } else {
-                                    speak("पेज $randomPage का मुख्य बिंदु सुनिए: $chosen")
+                                    speak("Page $randomPage key point. $chosen")
                                 }
                             }
                         }
@@ -1245,7 +1355,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun extractBookQuery(cmd: String): String {
         val junk = setOf(
             "open", "pdf", "book", "ki", "ka", "ke", "ko", "karo", "kholo", "wala", "wali",
-            "read", "ask", "search", "about", "in", "from", "padho", "sunao", "batao",
+            "read", "ask", "search", "about", "in", "from", "of", "the", "and", "for", "to",
+            "by", "with", "notes", "unit", "chapter", "part", "padho", "padh", "sunao", "batao",
+            "chala", "chalao", "dikhao", "jarvis", "please", "sir",
             "पीडीएफ", "बुक", "किताब", "की", "का", "के", "को", "खोलो", "करो", "पढ़ो", "सुनाओ"
         )
         return cmd.replace(Regex("[^a-z0-9\\u0900-\\u097F\\s]"), " ")
@@ -1292,13 +1404,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun findBestMatchingPdf(pdfs: List<Pair<String, Uri>>, query: String): Pair<String, Uri>? {
+        val stopWords = setOf("of", "the", "and", "in", "for", "to", "by", "with", "pdf", "book", "notes", "unit", "chapter")
         val cleanQuery = query.lowercase(Locale.getDefault()).trim()
         if (cleanQuery.isEmpty()) return null
-        val queryWords = cleanQuery.split("\\s+".toRegex()).filter { it.length >= 2 }
+        val queryWords = cleanQuery.split("\\s+".toRegex()).filter { it.length >= 2 && it !in stopWords }
         if (queryWords.isEmpty()) return null
 
         var bestMatch: Pair<String, Uri>? = null
-        var bestScore = 0
+        var bestScore = 0.0
 
         for (item in pdfs) {
             val splitCamel = item.first.replace(Regex("([a-z])([A-Z])"), "$1 $2")
@@ -1308,22 +1421,34 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
             if (normalized.contains(cleanQuery)) return item
 
-            val fileWords = normalized.split(" ").filter { it.isNotBlank() }
+            val fileWords = normalized.split(" ").filter { it.isNotBlank() && it !in stopWords }
+            if (fileWords.isEmpty()) continue
+
             val acronym = fileWords.map { it.first() }.joinToString("")
             if (cleanQuery.length >= 2 && acronym == cleanQuery.replace(" ", "")) return item
 
-            var score = 0
+            var matchedCount = 0
+            var points = 0.0
             for (qw in queryWords) {
-                if (fileWords.any { fw -> fw == qw }) score += 5
-                else if (fileWords.any { fw -> fw.contains(qw) || (fw.length >= 3 && qw.contains(fw)) }) score += 2
+                when {
+                    fileWords.any { fw -> fw == qw } -> {
+                        matchedCount++
+                        points += 10.0
+                    }
+                    fileWords.any { fw -> fw.startsWith(qw) || (qw.length >= 4 && fw.contains(qw)) } -> {
+                        matchedCount++
+                        points += 5.0
+                    }
+                }
             }
 
-            if (score > bestScore) {
-                bestScore = score
+            val ratio = matchedCount.toDouble() / queryWords.size.toDouble()
+            if (ratio >= 0.5 && points > bestScore) {
+                bestScore = points
                 bestMatch = item
             }
         }
-        return if (bestScore >= 2) bestMatch else null
+        return bestMatch
     }
 
     private fun listSavedPdfs() {
@@ -1401,7 +1526,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         for (p in startSafe..maxScan) {
                             stripper.startPage = p
                             stripper.endPage = p
-                            val t = stripper.getText(doc).replace("\\s+".toRegex(), " ").trim()
+                            val t = cleanPdfTextForSpeech(stripper.getText(doc))
                             if (t.length >= 20) {
                                 foundPage = p
                                 foundText = t
@@ -1413,7 +1538,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             if (foundText.isEmpty()) {
                                 speak("सर, इस पीडीएफ के शुरुआती पेजों में कोई टेक्स्ट नहीं मिला—शायद यह स्कैन की हुई फोटो पीडीएफ है।")
                             } else {
-                                speak("पेज $foundPage: ${foundText.take(900)}")
+                                speak("Page $foundPage. ${foundText.take(900)}")
                             }
                         }
                     }
@@ -1469,13 +1594,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                                 }.minOrNull() ?: 0
                                 val start = (firstIdx - 60).coerceAtLeast(0)
                                 val end = (start + 450).coerceAtMost(pageText.length)
-                                bestSnippet = pageText.substring(start, end).replace("\\s+".toRegex(), " ").trim()
+                                bestSnippet = cleanPdfTextForSpeech(pageText.substring(start, end))
                             }
                         }
 
                         runOnUiThread {
                             if (bestPage != -1) {
-                                speak("सर, ${matchedBook.first} के पेज $bestPage पर मिला: $bestSnippet")
+                                speak("Page $bestPage of ${matchedBook.first}. $bestSnippet")
                             } else {
                                 speak("सर, ${matchedBook.first} में यह टॉपिक नहीं मिला।")
                             }
