@@ -41,6 +41,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import org.json.JSONArray
@@ -605,7 +606,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 stopLiveMode("बोलना और ऑडियोबुक बंद कर दिया गया है, सर।")
             }
 
-            // Offline Good Morning Briefing
             cmd.contains("good morning") || cmd.contains("सुप्रभात") || cmd.contains("गुड मॉर्निंग") -> {
                 val now = SimpleDateFormat("hh:mm a", Locale("en", "IN")).format(Date())
                 val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
@@ -684,8 +684,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
             cmd.contains("floating") || cmd.contains("bubble") -> toggleFloatingBubble()
 
+            // Read / Search PDFs checked BEFORE Open PDF/App
             cmd.startsWith("ask ") || cmd.startsWith("search ") || cmd.contains("ढूंढो") -> handlePdfTopicSearch(cmd)
-            cmd.startsWith("read ") || cmd.contains("पढ़ो") || cmd.contains("सुनाओ") -> handlePdfReadAloud(cmd)
+            cmd.contains("read ") || cmd.contains("पढ़ो") || cmd.contains("सुनाओ") -> handlePdfReadAloud(cmd)
             cmd.contains("list pdf") || cmd.contains("pdf list") || cmd.contains("book list") ||
             cmd.contains("कौन सी किताब") -> listSavedPdfs()
             cmd.contains("pdf") || cmd.contains("book") || cmd.contains("बुक") ||
@@ -908,7 +909,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         Thread {
             try {
                 contentResolver.openInputStream(uri)?.use { stream ->
-                    PDDocument.load(stream).use { doc ->
+                    PDDocument.load(stream, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                         audiobookTotalPages = doc.numberOfPages
                         if (audiobookCurrentPage > audiobookTotalPages) {
                             runOnUiThread {
@@ -925,17 +926,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         runOnUiThread {
                             if (!isAudiobookPlaying) return@runOnUiThread
                             if (text.isEmpty()) {
-                                speak("पेज $audiobookCurrentPage पर कोई टेक्स्ट नहीं है, अगले पेज पर जा रहा हूँ।", "AUDIOBOOK_PAGE")
+                                speak("पेज $audiobookCurrentPage खाली है, अगले पेज पर जा रहा हूँ।", "AUDIOBOOK_PAGE")
                             } else {
                                 speak("पेज $audiobookCurrentPage: $text", "AUDIOBOOK_PAGE")
                             }
                         }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (t: Throwable) {
                 runOnUiThread {
                     isAudiobookPlaying = false
-                    speak("ऑडियोबुक पढ़ने में दिक्कत आई, सर।")
+                    speak("ऑडियोबुक पढ़ने में दिक्कत आई: ${t.message ?: "Memory error"}")
                 }
             }
         }.start()
@@ -1206,7 +1207,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         Thread {
             try {
                 contentResolver.openInputStream(matchedBook.second)?.use { stream ->
-                    PDDocument.load(stream).use { doc ->
+                    PDDocument.load(stream, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                         val randomPage = Random.nextInt(1, doc.numberOfPages + 1)
                         val stripper = PDFTextStripper().apply {
                             startPage = randomPage
@@ -1235,8 +1236,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         }
                     }
                 }
-            } catch (_: Exception) {
-                runOnUiThread { speak("क्विज बनाने में दिक्कत आई, सर।") }
+            } catch (t: Throwable) {
+                runOnUiThread { speak("क्विज बनाने में दिक्कत आई: ${t.message ?: "PDF error"}") }
             }
         }.start()
     }
@@ -1390,24 +1391,35 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         Thread {
             try {
                 contentResolver.openInputStream(matchedBook.second)?.use { stream ->
-                    PDDocument.load(stream).use { doc ->
-                        val safePage = pageNum.coerceIn(1, doc.numberOfPages)
-                        val stripper = PDFTextStripper().apply {
-                            startPage = safePage
-                            endPage = safePage
+                    PDDocument.load(stream, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+                        val startSafe = pageNum.coerceIn(1, doc.numberOfPages)
+                        val maxScan = (startSafe + 8).coerceAtMost(doc.numberOfPages)
+                        var foundPage = startSafe
+                        var foundText = ""
+                        val stripper = PDFTextStripper()
+
+                        for (p in startSafe..maxScan) {
+                            stripper.startPage = p
+                            stripper.endPage = p
+                            val t = stripper.getText(doc).replace("\\s+".toRegex(), " ").trim()
+                            if (t.length >= 20) {
+                                foundPage = p
+                                foundText = t
+                                break
+                            }
                         }
-                        val text = stripper.getText(doc).replace("\\s+".toRegex(), " ").trim()
+
                         runOnUiThread {
-                            if (text.isEmpty()) {
-                                speak("सर, पेज $safePage में कोई पढ़ने लायक टेक्स्ट नहीं मिला।")
+                            if (foundText.isEmpty()) {
+                                speak("सर, इस पीडीएफ के शुरुआती पेजों में कोई टेक्स्ट नहीं मिला—शायद यह स्कैन की हुई फोटो पीडीएफ है।")
                             } else {
-                                speak("पेज $safePage: ${text.take(600)}")
+                                speak("पेज $foundPage: ${foundText.take(900)}")
                             }
                         }
                     }
                 }
-            } catch (e: Exception) {
-                runOnUiThread { speak("माफ कीजिए सर, यह पीडीएफ पढ़ने में दिक्कत आई।") }
+            } catch (t: Throwable) {
+                runOnUiThread { speak("माफ कीजिए सर, पीडीएफ पढ़ने में दिक्कत आई: ${t.message ?: "Memory error"}") }
             }
         }.start()
     }
@@ -1435,7 +1447,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         Thread {
             try {
                 contentResolver.openInputStream(matchedBook.second)?.use { stream ->
-                    PDDocument.load(stream).use { doc ->
+                    PDDocument.load(stream, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                         var bestPage = -1
                         var bestSnippet = ""
                         var bestScore = 0
@@ -1470,8 +1482,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         }
                     }
                 }
-            } catch (e: Exception) {
-                runOnUiThread { speak("पीडीएफ स्कैन करने में समस्या आई, सर।") }
+            } catch (t: Throwable) {
+                runOnUiThread { speak("पीडीएफ स्कैन करने में समस्या आई: ${t.message ?: "Memory error"}") }
             }
         }.start()
     }
