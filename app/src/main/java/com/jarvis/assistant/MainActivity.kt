@@ -202,7 +202,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             if (rawTyped.isNotEmpty()) {
                 commandEditText.text.clear()
                 if (rawTyped.lowercase(Locale.getDefault()).startsWith("set api key ")) {
-                    val key = rawTyped.substringAfter("set api key ").trim()
+                    val key = rawTyped.substringAfter("set api key ").replace("\\s+".toRegex(), "").trim()
                     getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE)
                         .edit().putString("gemini_api_key", key).apply()
                     speak("सर, एडवांस एआई की सेव हो गई है। अब आप कोई भी कठिन सवाल पूछ सकते हैं।")
@@ -605,7 +605,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 stopLiveMode("बोलना और ऑडियोबुक बंद कर दिया गया है, सर।")
             }
 
-            // Self-Diagnostic & Auto-Troubleshooter
+            // Offline Good Morning Briefing
+            cmd.contains("good morning") || cmd.contains("सुप्रभात") || cmd.contains("गुड मॉर्निंग") -> {
+                val now = SimpleDateFormat("hh:mm a", Locale("en", "IN")).format(Date())
+                val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+                val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                speak("गुड मॉर्निंग सर! अभी $now बजे हैं और आपके टैबलेट की बैटरी $level प्रतिशत है। बताइए आज क्या पढ़ना है?")
+            }
+
             cmd.contains("system check") || cmd.contains("diagnose") || cmd.contains("problem") ||
             cmd.contains("dikkat") || cmd.contains("दिक्कत") || cmd.contains("प्रॉब्लम") -> {
                 runSelfDiagnostic()
@@ -783,7 +790,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    // --- Self-Diagnostic & Auto-Fix ---
     private fun runSelfDiagnostic() {
         val issues = mutableListOf<String>()
 
@@ -833,7 +839,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    // --- PDF Audiobook Mode ---
     private fun startAudiobook(cmd: String) {
         val pdfs = getPdfFilesFromLinkedFolder()
         if (pdfs == null || pdfs.isEmpty()) {
@@ -938,43 +943,53 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun askAdvancedAiBrain(question: String) {
         val prefs = getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE)
-        val geminiKey = prefs.getString("gemini_api_key", "") ?: ""
+        val geminiKey = prefs.getString("gemini_api_key", "")?.trim() ?: ""
 
         statusText.text = "एडवांस एआई सोच रहा है..."
         Thread {
+            var lastApiError = ""
+
             if (geminiKey.isNotEmpty()) {
-                try {
-                    val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$geminiKey"
-                    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        setRequestProperty("Content-Type", "application/json")
-                        connectTimeout = 8000
-                        readTimeout = 12000
-                        doOutput = true
-                    }
-                    val body = JSONObject().apply {
-                        put("contents", JSONArray().put(JSONObject().apply {
-                            put("parts", JSONArray().put(JSONObject().apply {
-                                put("text", "You are J.A.R.V.I.S., a smart study assistant. Answer concisely in 2 to 4 sentences in simple Hindi/Hinglish: $question")
+                val models = listOf("gemini-2.5-flash", "gemini-2.0-flash")
+                for (modelName in models) {
+                    try {
+                        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$geminiKey"
+                        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            setRequestProperty("Content-Type", "application/json")
+                            connectTimeout = 8000
+                            readTimeout = 15000
+                            doOutput = true
+                        }
+                        val body = JSONObject().apply {
+                            put("contents", JSONArray().put(JSONObject().apply {
+                                put("parts", JSONArray().put(JSONObject().apply {
+                                    put("text", "You are J.A.R.V.I.S., a smart study assistant. Answer concisely in 2 to 4 sentences in simple Hindi/Hinglish: $question")
+                                }))
                             }))
-                        }))
+                        }
+                        OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+                        val code = conn.responseCode
+                        if (code == 200) {
+                            val respText = conn.inputStream.bufferedReader().readText()
+                            val json = JSONObject(respText)
+                            val answer = json.getJSONArray("candidates")
+                                .getJSONObject(0)
+                                .getJSONObject("content")
+                                .getJSONArray("parts")
+                                .getJSONObject(0)
+                                .getString("text")
+                                .replace("*", "")
+                                .trim()
+                            runOnUiThread { speak(answer) }
+                            return@Thread
+                        } else {
+                            lastApiError = "API Error $code"
+                        }
+                    } catch (e: Exception) {
+                        lastApiError = "इंटरनेट कनेक्शन नहीं है"
                     }
-                    OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-                    if (conn.responseCode == 200) {
-                        val respText = conn.inputStream.bufferedReader().readText()
-                        val json = JSONObject(respText)
-                        val answer = json.getJSONArray("candidates")
-                            .getJSONObject(0)
-                            .getJSONObject("content")
-                            .getJSONArray("parts")
-                            .getJSONObject(0)
-                            .getString("text")
-                            .replace("*", "")
-                            .trim()
-                        runOnUiThread { speak(answer) }
-                        return@Thread
-                    }
-                } catch (_: Exception) {}
+                }
             }
 
             try {
@@ -982,7 +997,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val conn = (localUrl.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     setRequestProperty("Content-Type", "application/json")
-                    connectTimeout = 1500
+                    connectTimeout = 1200
                     readTimeout = 15000
                     doOutput = true
                 }
@@ -1008,7 +1023,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             } catch (_: Exception) {}
 
             runOnUiThread {
-                speak("सर, एडवांस एआई जवाब के लिए नीचे बॉक्स में 'set api key आपकी_की' लिखकर सेव करें, या ऑफलाइन किताबों के लिए 'ask किताब टॉपिक' बोलें।")
+                if (geminiKey.isEmpty()) {
+                    speak("सर, एडवांस एआई जवाब के लिए नीचे बॉक्स में 'set api key आपकी_की' लिखकर सेव करें।")
+                } else {
+                    speak("सर, आपकी API की सेव है, लेकिन अभी $lastApiError की वजह से जवाब नहीं मिल सका। कृपया Wi-Fi या API की चेक करें।")
+                }
             }
         }.start()
     }
@@ -1271,7 +1290,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         return result
     }
 
-    // Smart Book Matching: handles CamelCase, underscores, hyphens, and partial/acronym matches
     private fun findBestMatchingPdf(pdfs: List<Pair<String, Uri>>, query: String): Pair<String, Uri>? {
         val cleanQuery = query.lowercase(Locale.getDefault()).trim()
         if (cleanQuery.isEmpty()) return null
@@ -1282,7 +1300,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         var bestScore = 0
 
         for (item in pdfs) {
-            // Split CamelCase like TheoryOfMachines -> Theory Of Machines
             val splitCamel = item.first.replace(Regex("([a-z])([A-Z])"), "$1 $2")
             val normalized = splitCamel.lowercase(Locale.getDefault())
                 .replace("_", " ").replace("-", " ").replace(".pdf", " ")
