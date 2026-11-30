@@ -82,19 +82,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var readingPdfTitle: String = ""
     private var readingCurrentPage = 1
     private var readingTotalPages = 1
-    private val speechChunkQueue = ArrayDeque<String>()
+    private val speechChunkQueue = mutableListOf<String>()
 
-    private val requiredPermissions = buildList {
-        add(Manifest.permission.RECORD_AUDIO)
-        add(Manifest.permission.CALL_PHONE)
-        add(Manifest.permission.ANSWER_PHONE_CALLS)
-        add(Manifest.permission.READ_PHONE_STATE)
-        add(Manifest.permission.READ_CALL_LOG)
-        add(Manifest.permission.READ_CONTACTS)
+    private val requiredPermissions: Array<String> by lazy {
+        val perms = mutableListOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.ANSWER_PHONE_CALLS,
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.READ_CONTACTS
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            add(Manifest.permission.POST_NOTIFICATIONS)
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-    }.toTypedArray()
+        perms.toTypedArray()
+    }
 
     private val popupSpeechLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -149,7 +152,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         setupSilentSpeechRecognizer()
         requestNeededPermissions()
 
-        // Restore persistent Background Hey Jarvis service if user enabled it
         if (isWakeWordSavedEnabled() && !WakeWordService.isRunning &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         ) {
@@ -250,7 +252,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onResume() {
         super.onResume()
-        // Pause background wake word service while MainActivity is active to avoid mic clash
         WakeWordService.isPausedByMain = true
         updateAccessibilityButtonState()
         updatePdfFolderButtonState()
@@ -265,7 +266,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         try {
             speechRecognizer?.cancel()
         } catch (_: Exception) {}
-        // Resume background Hey Jarvis listening as soon as user leaves the app
         WakeWordService.isPausedByMain = false
     }
 
@@ -560,7 +560,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             if (speechChunkQueue.isNotEmpty()) {
                                 speakNextQueuedChunk()
                             } else {
-                                // Current page finished -> automatically advance to next page
                                 readingCurrentPage++
                                 if (readingCurrentPage <= readingTotalPages) {
                                     saveAudiobookProgress()
@@ -625,7 +624,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         tts.speak(message, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }
 
-    // Split long page text into 350-char chunks so Android TTS never cuts off early
     private fun enqueueAndSpeakLongPage(pageLabel: String, fullPageText: String) {
         speechChunkQueue.clear()
         val sentences = fullPageText.split(Regex("(?<=[.?!])\\s+"))
@@ -635,13 +633,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val clean = s.trim()
             if (clean.isEmpty()) continue
             if (currentChunk.length + clean.length > 360) {
-                speechChunkQueue.addLast(currentChunk.toString().trim())
+                speechChunkQueue.add(currentChunk.toString().trim())
                 currentChunk.clear()
             }
             if (clean.length > 380) {
                 var idx = 0
                 while (idx < clean.length) {
-                    speechChunkQueue.addLast(clean.substring(idx, (idx + 350).coerceAtMost(clean.length)))
+                    speechChunkQueue.add(clean.substring(idx, (idx + 350).coerceAtMost(clean.length)))
                     idx += 350
                 }
             } else {
@@ -649,14 +647,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
         if (currentChunk.isNotBlank()) {
-            speechChunkQueue.addLast(currentChunk.toString().trim())
+            speechChunkQueue.add(currentChunk.toString().trim())
         }
         speakNextQueuedChunk()
     }
 
     private fun speakNextQueuedChunk() {
         if (!isContinuousReading || speechChunkQueue.isEmpty()) return
-        val nextChunk = speechChunkQueue.removeFirst()
+        val nextChunk = speechChunkQueue.removeAt(0)
         speak(nextChunk, "PDF_CHUNK")
     }
 
@@ -807,7 +805,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             cmd.contains("system check") || cmd.contains("diagnose") || cmd.contains("problem") ||
             cmd.contains("dikkat") || cmd.contains("दिक्कत") || cmd.contains("प्रॉब्लम") -> runSelfDiagnostic()
 
-            // Continuous Audiobook / Resume
             cmd.contains("continue audiobook") || cmd.contains("audiobook continue") || cmd.contains("आगे पढ़ो") -> {
                 resumeSavedAudiobook()
             }
@@ -815,7 +812,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 startContinuousPdfReading(cmd, alsoOpenViewer = cmd.contains("open") || cmd.contains("खोल"))
             }
 
-            // Media Controls
             cmd.contains("pause") || cmd.contains("play video") || cmd.contains("lecture roko") ||
             cmd.contains("lecture chalao") || cmd.contains("वीडियो रोको") || cmd.contains("वीडियो चलाओ") -> {
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
@@ -831,15 +827,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 speak("पिछला लेक्चर चला रहा हूँ, सर।")
             }
 
-            // Exam & Study Plan
             cmd.startsWith("set exam ") || cmd.contains("exam set") -> setExamCountdown(cmd)
             cmd.contains("exam countdown") || cmd.contains("kitne din") || cmd.contains("aaj ka plan") ||
             cmd.contains("study plan") || cmd.contains("आज का प्लान") || cmd.contains("परीक्षा") -> readStudyPlan()
 
-            // Background Wake Word toggle
             cmd.contains("wake word") || cmd.contains("हे जार्विस") -> toggleBackgroundWakeWord()
 
-            // Screen Reader
             cmd.contains("read screen") || cmd.contains("screen padho") || cmd.contains("स्क्रीन पढ़ो") -> {
                 val svc = JarvisAccessibilityService.instance
                 if (svc == null) {
@@ -851,7 +844,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 }
             }
 
-            // Voice Notes
             cmd.startsWith("note save") || cmd.startsWith("save note") || cmd.startsWith("note likho") ||
             cmd.contains("नोट लिखो") || cmd.contains("नोट सेव") -> {
                 val noteContent = cmd
@@ -864,20 +856,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             cmd.contains("read notes") || cmd.contains("my notes") || cmd.contains("mere notes") ||
             cmd.contains("नोट्स सुनाओ") || cmd.contains("नोट्स पढ़ो") -> readSavedNotes()
 
-            // Focus Mode
             cmd.contains("focus mode off") || cmd.contains("फोकस मोड बंद") -> toggleFocusMode(false)
             cmd.contains("focus mode") || cmd.contains("study mode") || cmd.contains("फोकस मोड") -> toggleFocusMode(true)
 
-            // Calculator & Unit Converter
             tryCalculateOrConvert(cmd) != null -> speak(tryCalculateOrConvert(cmd)!!)
 
-            // Quiz Mode
             cmd.contains("quiz") || cmd.contains("test lo") || cmd.contains("सवाल पूछो") -> startPdfQuiz(cmd)
 
-            // Floating Bubble
             cmd.contains("floating") || cmd.contains("bubble") -> toggleFloatingBubble()
 
-            // PDF Search / Read (supports "pdf open karke chapter 1 padho") / List / Open
             cmd.startsWith("ask ") || cmd.startsWith("search ") || cmd.contains("ढूंढो") || cmd.contains("dhundho") -> {
                 handlePdfTopicSearch(cmd)
             }
@@ -895,7 +882,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 openPdfByName(extractBookQuery(cmd))
             }
 
-            // Time & Date
             cmd.contains("time") || cmd.contains("समय") || cmd.contains("बजे") || cmd.contains("baje") -> {
                 val now = SimpleDateFormat("hh:mm a", Locale("en", "IN")).format(Date())
                 speak("सर, अभी ठीक $now हुए हैं।")
@@ -905,7 +891,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 speak("सर, आज $today है।")
             }
 
-            // Timer & Alarm
             cmd.contains("timer") || cmd.contains("टाइमर") -> {
                 val mins = Regex("\\d+").find(cmd)?.value?.toIntOrNull() ?: 10
                 setStudyTimer(mins)
@@ -915,7 +900,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 setQuickAlarm(hour)
             }
 
-            // Hardware Controls
             cmd.contains("torch on") || cmd.contains("flashlight on") || cmd.contains("टॉर्च चालू") -> toggleTorch(true)
             cmd.contains("torch off") || cmd.contains("flashlight off") || cmd.contains("टॉर्च बंद") -> toggleTorch(false)
             cmd.contains("volume up") || cmd.contains("आवाज बढ़ाओ") || cmd.contains("awaz badhao") -> adjustVolume(AudioManager.ADJUST_RAISE)
@@ -934,7 +918,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             }
 
-            // Calls
             cmd.contains("receive call") || cmd.contains("answer call") || cmd.contains("pick up") ||
             cmd.contains("call uthao") || cmd.contains("कॉल उठाओ") || cmd.contains("फोन उठाओ") -> {
                 isLiveMode = false
@@ -954,7 +937,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 else speak("सर, किसको कॉल मिलाना है उनका नाम बताइए।")
             }
 
-            // Open App / PDF
             cmd.contains("open") || cmd.contains("chala") || cmd.contains("khol") ||
             cmd.contains("खोल") || cmd.contains("चला") -> {
                 val target = stripConversationalFiller(cmd)
@@ -962,7 +944,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 else speak("सर, कौन सा ऐप या किताब खोलनी है नाम बोलिए।")
             }
 
-            // Battery
             cmd.contains("battery") || cmd.contains("बैटरी") -> {
                 val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
                 val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -974,7 +955,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 speak("सर, आपके टैबलेट की बैटरी $level प्रतिशत है। $remark")
             }
 
-            // Navigation
             cmd.contains("go home") || cmd.contains("home screen") || cmd.contains("होम") -> {
                 if (JarvisAccessibilityService.instance != null) {
                     JarvisAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
@@ -1004,7 +984,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    // --- Continuous PDF & Chapter Reader (Can also open PDF viewer simultaneously) ---
     private fun startContinuousPdfReading(cmd: String, alsoOpenViewer: Boolean) {
         val pdfs = getPdfFilesFromLinkedFolder()
         if (pdfs == null || pdfs.isEmpty()) {
@@ -1031,7 +1010,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         updateMicButtonUI()
         isContinuousReading = true
 
-        // Open the PDF on screen if user asked ("pdf open karke chapter 1 padho")
         if (alsoOpenViewer) {
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(matched.second, "application/pdf")
@@ -1073,10 +1051,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             stripper.startPage = p
                             stripper.endPage = p
                             val text = stripper.getText(doc)
-                            // Skip short Table of Contents entries by checking page has real body text
                             if (chapterPattern.containsMatchIn(text) && text.length > 300) {
                                 matchedPage = p
-                                // If it looks like a Table of Contents page, keep looking for the actual chapter start
                                 val lower = text.lowercase(Locale.getDefault())
                                 if (!lower.contains("table of contents") && !lower.contains("contents")) {
                                     break
@@ -1524,7 +1500,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }.start()
     }
 
-    // Strips all action/chapter/page/number filler words so only the pure book name remains
     private fun extractBookQuery(cmd: String): String {
         val noChapterOrPage = cmd
             .replace(Regex("(?:chapter|unit|page|चैप्टर|अध्याय|पेज)\\s*\\d+"), " ")
@@ -1544,7 +1519,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             .joinToString(" ")
     }
 
-    // Deep scan up to 5 subfolder levels
     private fun getPdfFilesFromLinkedFolder(): List<Pair<String, Uri>>? {
         val savedUriStr = getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE)
             .getString("pdf_folder_uri", null) ?: return null
@@ -1582,7 +1556,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         return result
     }
 
-    // Accurate Book Matcher: handles plurals (machine/machines), CamelCase, acronyms, and exact phrase priority
     private fun findBestMatchingPdf(pdfs: List<Pair<String, Uri>>, query: String): Pair<String, Uri>? {
         val stopWords = setOf("of", "the", "and", "in", "for", "to", "by", "with", "pdf", "book", "notes", "file")
         val cleanQuery = query.lowercase(Locale.getDefault()).trim()
@@ -1602,7 +1575,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 .replace(Regex("[^a-z0-9\\u0900-\\u097F\\s]"), " ")
                 .replace(Regex("\\s+"), " ").trim()
 
-            // Immediate exact phrase match
             if (normalized.contains(cleanQuery)) return item
 
             val fileWords = normalized.split(" ").filter { it.isNotBlank() && it !in stopWords }
@@ -1627,7 +1599,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 }
             }
 
-            // Favor higher match percentage + total points
             val ratio = matchedCount.toDouble() / queryWords.size.toDouble()
             val finalScore = points * (0.5 + ratio)
             if (matchedCount > 0 && ratio >= 0.5 && finalScore > bestScore) {
