@@ -76,8 +76,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var focusTimer: CountDownTimer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // Continuous Chunked PDF / Audiobook Reader State
+    // Continuous Chunked PDF / Guide Reader State
     private var isContinuousReading = false
+    private var isSpeakingGuide = false
     private var readingPdfUri: Uri? = null
     private var readingPdfTitle: String = ""
     private var readingCurrentPage = 1
@@ -348,6 +349,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun stopContinuousReadingOnly() {
         isContinuousReading = false
+        isSpeakingGuide = false
         speechChunkQueue.clear()
     }
 
@@ -461,7 +463,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (!isLiveMode) return
         mainHandler.removeCallbacksAndMessages(null)
         mainHandler.postDelayed({
-            if (isLiveMode && !tts.isSpeaking && !isContinuousReading) {
+            if (isLiveMode && !tts.isSpeaking && !isContinuousReading && !isSpeakingGuide) {
                 startSilentListening()
             }
         }, delayMs)
@@ -556,7 +558,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) {
                     runOnUiThread {
-                        if (utteranceId == "PDF_CHUNK" && isContinuousReading) {
+                        if (utteranceId == "GUIDE_CHUNK" && isSpeakingGuide) {
+                            if (speechChunkQueue.isNotEmpty()) {
+                                speakNextGuideChunk()
+                            } else {
+                                isSpeakingGuide = false
+                                if (isLiveMode) scheduleNextListen(400)
+                            }
+                        } else if (utteranceId == "PDF_CHUNK" && isContinuousReading) {
                             if (speechChunkQueue.isNotEmpty()) {
                                 speakNextQueuedChunk()
                             } else {
@@ -569,7 +578,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                                     speak("मुबारक हो सर, $readingPdfTitle किताब पूरी हो गई है!")
                                 }
                             }
-                        } else if (isLiveMode && !isContinuousReading) {
+                        } else if (isLiveMode && !isContinuousReading && !isSpeakingGuide) {
                             scheduleNextListen(350)
                         }
                     }
@@ -577,7 +586,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     runOnUiThread {
-                        if (utteranceId == "PDF_CHUNK" && isContinuousReading) {
+                        if (utteranceId == "GUIDE_CHUNK") {
+                            isSpeakingGuide = false
+                        } else if (utteranceId == "PDF_CHUNK" && isContinuousReading) {
                             if (speechChunkQueue.isNotEmpty()) speakNextQueuedChunk()
                             else isContinuousReading = false
                         } else if (isLiveMode && !isContinuousReading) {
@@ -622,6 +633,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         statusText.text = message
         tts.speak(message, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+    }
+
+    private fun speakGuideInChunks(chunks: List<String>) {
+        stopContinuousReadingOnly()
+        isSpeakingGuide = true
+        speechChunkQueue.clear()
+        speechChunkQueue.addAll(chunks)
+        speakNextGuideChunk()
+    }
+
+    private fun speakNextGuideChunk() {
+        if (!isSpeakingGuide || speechChunkQueue.isEmpty()) {
+            isSpeakingGuide = false
+            return
+        }
+        val chunk = speechChunkQueue.removeAt(0)
+        speak(chunk, "GUIDE_CHUNK")
     }
 
     private fun enqueueAndSpeakLongPage(pageLabel: String, fullPageText: String) {
@@ -677,6 +705,82 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             .split("\\s+".toRegex())
             .filter { it.isNotBlank() && it !in filler }
             .joinToString(" ")
+    }
+
+    // Interactive Features & How-To Usage Guide
+    private fun handleFeatureHelpGuide(cmd: String): Boolean {
+        val askingHow = cmd.contains("kaise") || cmd.contains("how to") || cmd.contains("कैसे") ||
+            cmd.contains("use kar") || cmd.contains("इस्तेमाल") || cmd.contains("tarika") || cmd.contains("तरीका")
+
+        if (askingHow) {
+            when {
+                cmd.contains("pdf") || cmd.contains("book") || cmd.contains("किताब") || cmd.contains("audiobook") -> {
+                    speak("पीडीएफ फीचर इस्तेमाल करने के लिए पहले नीचे Select PDF Folder से अपनी किताबों का फोल्डर चुनें। फिर बोलें: 'theory of machines pdf open karke chapter 1 padho', 'ask book photosynthesis', या 'continue audiobook'—मैं लगातार पढ़कर सुनाऊँगा।")
+                    return true
+                }
+                cmd.contains("quiz") || cmd.contains("टेस्ट") -> {
+                    speak("क्विज फीचर इस्तेमाल करने के लिए बोलें: 'quiz' या 'theory of machines quiz'। मैं आपकी किताब से सवाल पूछूँगा और आपका जवाब चेक करूँगा।")
+                    return true
+                }
+                cmd.contains("focus") || cmd.contains("फोकस") || cmd.contains("study mode") -> {
+                    speak("फोकस मोड के लिए बोलें 'focus mode on'। मैं Do Not Disturb चालू कर दूँगा और 25 मिनट का स्टडी टाइमर लगा दूँगा। बंद करने के लिए बोलें 'focus mode off'।")
+                    return true
+                }
+                cmd.contains("note") || cmd.contains("नोट") -> {
+                    speak("नोट्स के लिए बोलें 'note save karo' और फिर अपना नोट बोलें। सभी नोट्स सुनने के लिए बोलें 'mere notes sunao' और मिटाने के लिए 'clear notes'।")
+                    return true
+                }
+                cmd.contains("call") || cmd.contains("कॉल") || cmd.contains("फोन") -> {
+                    speak("कॉल करने के लिए बोलें 'papa ko call lagao'। आने वाली कॉल उठाने के लिए 'call uthao' और काटने के लिए 'call kato' बोलें। फोन आने पर मैं खुद नाम भी बताऊँगा।")
+                    return true
+                }
+                cmd.contains("wake") || cmd.contains("hey jarvis") || cmd.contains("बैकग्राउंड") -> {
+                    speak("बैकग्राउंड में सुनने के लिए नीचे 'Hey Jarvis' बटन को हरा यानी ON कर दें। फिर ऐप बंद होने पर भी बस 'Hey Jarvis' बोलें, मैं तुरंत हाज़िर हो जाऊँगा।")
+                    return true
+                }
+                cmd.contains("bubble") || cmd.contains("floating") -> {
+                    speak("फ्लोटिंग आइकन के लिए नीचे 'Bubble' बटन ON करें। स्क्रीन पर एक आर्क रिएक्टर आइकन आ जाएगा, जिस पर किसी भी ऐप से टैप करके आप मुझसे बात कर सकते हैं।")
+                    return true
+                }
+                cmd.contains("exam") || cmd.contains("plan") || cmd.contains("परीक्षा") -> {
+                    speak("एग्जाम काउंटडाउन सेट करने के लिए टाइप करें: 'set exam 20-12-2026 physics'। फिर कभी भी 'aaj ka plan batao' बोलकर बचे हुए दिन और नोट्स सुनें।")
+                    return true
+                }
+                cmd.contains("calculator") || cmd.contains("हिसब") || cmd.contains("math") -> {
+                    speak("ऑफलाइन कैलकुलेटर के लिए सीधे बोलें: '1250 ka 18 percent', '25 into 14', या '98 fahrenheit in celsius'—मैं तुरंत जवाब दूँगा।")
+                    return true
+                }
+                cmd.contains("screen") || cmd.contains("स्क्रीन") -> {
+                    speak("स्क्रीन रीडर के लिए पहले Accessibility चालू करें, फिर किसी भी पेज पर बोलें 'read screen' या 'स्क्रीन पढ़ो'—मैं स्क्रीन पर लिखा टेक्स्ट पढ़कर सुनाऊँगा।")
+                    return true
+                }
+                cmd.contains("ai") || cmd.contains("api") || cmd.contains("gemini") -> {
+                    speak("एडवांस एआई चलाने के लिए Google AI Studio से फ्री की लेकर नीचे बॉक्स में 'set api key आपकी_की' लिखकर RUN दबाएं। फिर आप मुझसे कोई भी कठिन सवाल पूछ सकते हैं।")
+                    return true
+                }
+            }
+        }
+
+        // Complete list of ALL features + how to use them
+        if (cmd.contains("feature") || cmd.contains("फीचर") || cmd.contains("kya kar sakte") ||
+            cmd.contains("kya kya kar sakte") || cmd.contains("what can you do") ||
+            cmd.contains("help") || cmd.contains("guide") || cmd.contains("क्या कर सकते") ||
+            cmd.contains("क्या क्या कर सकते")
+        ) {
+            val guideChunks = listOf(
+                "जी सर, ये हैं मेरे सभी फीचर्स और उन्हें इस्तेमाल करने का तरीका। बीच में रोकने के लिए कभी भी STOP दबा सकते हैं।",
+                "नंबर 1, पीडीएफ किताबें और ऑडियोबुक: पहले Select PDF Folder से फोल्डर जोड़ें। फिर बोलें 'किताब का नाम pdf open karke chapter 1 padho', 'list pdf', 'ask किताब टॉपिक', या 'continue audiobook'।",
+                "नंबर 2, स्टडी क्विज और वॉइस नोट्स: क्विज के लिए बोलें 'quiz'। नोट सेव करने के लिए बोलें 'note save karo' और सुनने के लिए 'mere notes sunao'।",
+                "नंबर 3, फोकस मोड और एग्जाम प्लान: बिना डिस्टर्बेंस 25 मिनट पढ़ने के लिए बोलें 'focus mode on'। परीक्षा तारीख के लिए 'set exam 20-12-2026 subject' लिखें और 'aaj ka plan' पूछें।",
+                "नंबर 4, कॉल और ऐप्स कंट्रोल: बोलें 'papa ko call lagao', 'call uthao', 'call kato', या 'youtube open karo'। फोन आने पर मैं खुद कॉलर का नाम बोलूँगा।",
+                "नंबर 5, बैकग्राउंड Hey Jarvis और फ्लोटिंग बबल: नीचे 'Hey Jarvis' ON करने पर मैं बैकग्राउंड में भी सुनूँगा, और 'Bubble' ON करने पर हर ऐप के ऊपर आइकन रहेगा।",
+                "नंबर 6, स्क्रीन रीडर, कैलकुलेटर और मीडिया: बोलें 'read screen', '1250 ka 18 percent', 'pause', 'next lecture', 'battery status', '15 minute timer', या 'torch on'।",
+                "नंबर 7, सिस्टम चेक और एडवांस एआई: किसी भी दिक्कत के लिए बोलें 'system check'। और ऑनलाइन स्मार्ट जवाबों के लिए 'set api key' से अपनी जेमिनी की जोड़ें। किसी खास फीचर के बारे में जानना हो तो पूछें, जैसे 'PDF kaise use kare'।"
+            )
+            speakGuideInChunks(guideChunks)
+            return true
+        }
+        return false
     }
 
     private fun handleWittyPersonality(cmd: String): String? {
@@ -746,10 +850,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 "मैं भी आपका बहुत सम्मान करता हूँ सर, हालांकि मेरे पास दिल की जगह सिर्फ कोड और सिलिकॉन है।"
             }
             cmd.contains("sorry") || cmd.contains("माफ") -> "कोई बात नहीं सर, हम दोनों एक ही टीम में हैं।"
-            cmd.contains("kya kar sakte") || cmd.contains("what can you do") || cmd.contains("help") ||
-            cmd.contains("क्या कर सकते") -> {
-                "सर, मैं आपकी पीडीएफ किताबें खोलकर चैप्टर 1 से लगातार पढ़कर सुना सकता हूँ, क्विज ले सकता हूँ, कॉल कर और उठा सकता हूँ, और बैकग्राउंड में भी आपकी आवाज़ सुन सकता हूँ।"
-            }
             cmd.contains("thank") || cmd.contains("shukriya") || cmd.contains("dhanyawad") ||
             cmd.contains("शुक्रिया") || cmd.contains("धन्यवाद") -> "आपका स्वागत है सर। हमेशा आपकी सेवा में।"
             cmd.contains("motivate") || cmd.contains("man nahi") || cmd.contains("मन नहीं") ||
@@ -794,6 +894,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             stopLiveMode("ठीक है सर, फिर मिलेंगे। ध्यान रखिएगा!")
             return
         }
+
+        // Check Features & Usage Guide first
+        if (handleFeatureHelpGuide(cmd)) return
 
         val wittyReply = handleWittyPersonality(cmd)
         if (wittyReply != null) {
@@ -1278,9 +1381,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
             runOnUiThread {
                 if (geminiKey.isEmpty()) {
-                    speak("सर, अभी इंटरनेट ऑफ है। ऑफलाइन में आप मुझसे किताबें खुलवा या पढ़वा सकते हैं, नोट्स सेव कर सकते हैं, हिसाब पूछ सकते हैं, या कॉल करवा सकते हैं।")
+                    speak("सर, अभी इंटरनेट ऑफ है। ऑफलाइन फीचर्स जानने के लिए बोलें 'apne features batao' या किताबों के लिए 'ask किताब टॉपिक' बोलें।")
                 } else {
-                    speak("सर, अभी $lastApiError की वजह से ऑनलाइन जवाब नहीं मिल सका। ऑफलाइन में आप 'ask किताब टॉपिक' बोलकर अपनी किताब से पूछ सकते हैं।")
+                    speak("सर, अभी $lastApiError की वजह से ऑनलाइन जवाब नहीं मिल सका। ऑफलाइन फीचर्स जानने के लिए बोलें 'apne features batao'।")
                 }
             }
         }.start()
